@@ -1,0 +1,54 @@
+# The default-branch CI Check publishes verified status and labels for release
+# PRs through workflow_run and scheduled recovery. Retain immediate PR-event
+# invalidation here; never compete with it using the retired polling artifact.
+name: Reset CI Passed Label
+
+on:
+  pull_request_target:
+    types: [synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  pull-requests: write
+  issues: write
+
+jobs:
+  reset_ci_passed_label:
+    name: Reset stale 'ci-passed' label
+    if: >-
+      github.event.action == 'synchronize' || github.event.action == 'reopened' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'needs-ok-to-test') ||
+      (github.event.action == 'unlabeled' && github.event.label.name == 'ok-to-test')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove existing 'ci-passed' label
+        shell: bash
+        run: |
+          should_reset=false
+
+          if [[ "${{ github.event_name }}" == "pull_request_target" ]]; then
+            if [[ "${{ github.event.action }}" == "synchronize" || "${{ github.event.action }}" == "reopened" ]]; then
+              should_reset=true
+            elif [[ "${{ github.event.action }}" == "labeled" && "${{ github.event.label.name }}" == "needs-ok-to-test" ]]; then
+              should_reset=true
+            elif [[ "${{ github.event.action }}" == "unlabeled" && "${{ github.event.label.name }}" == "ok-to-test" ]]; then
+              should_reset=true
+            fi
+          fi
+
+          if [[ "${should_reset}" != "true" ]]; then
+            echo "No stale ci-passed reset needed for ${GITHUB_EVENT_NAME} ${GITHUB_EVENT_ACTION:-}."
+            exit 0
+          fi
+
+          pr_number=${{ github.event.pull_request.number }}
+          echo "Checking for stale 'ci-passed' label on PR #${pr_number} after ${{ github.event.action }}"
+          labels=$(gh pr view "${pr_number}" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+
+          if echo "${labels}" | grep -qx 'ci-passed'; then
+            echo "Removing stale 'ci-passed' label from PR #${pr_number}"
+            gh pr edit "${pr_number}" --remove-label "ci-passed" --repo "$GITHUB_REPOSITORY"
+          else
+            echo "Label 'ci-passed' not present on PR #${pr_number}; nothing to remove."
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

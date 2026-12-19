@@ -1,0 +1,146 @@
+# Presubmit gate for the Python tooling and CI action wiring under .github:
+# the unit tests use the `*_test.py` suffix, so select
+# that pattern explicitly because it is not unittest discover's default.
+name: CI Scripts Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      queue_head_sha:
+        description: Exact queue candidate SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_ref:
+        description: Queue target branch, release-2.18 (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_sha:
+        description: Current target branch SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+  merge_group:
+    types: [checks_requested]
+    branches: [release-2.18]
+  pull_request:
+    paths:
+      - '**/.python-version'
+      - 'VERSION'
+      - '.github/workflows/docs.yml'
+      - '.github/workflows/kfp-sdk-client-tests.yml'
+      - 'proxy/**'
+      - '.github/dependabot.yml'
+      - '**/go.mod'
+      - 'backend/api/hack/**'
+      - 'hack/update_tensorboard_image.py'
+      - 'manifests/kustomize/hack/release.sh'
+      - 'backend/Dockerfile.tensorboard'
+      - '**/package.json'
+      - '**/requirements*.txt'
+      - '**/setup.py'
+      - '**/pyproject.toml'
+      - '**/action.yml'
+      - '**/action.yaml'
+      - '.pre-commit-config.yaml'
+      - '.github/actions/create-cluster/**'
+      - '.github/actions/deploy/**'
+      - '.github/actions/download-artifact-with-retry/**'
+      - '.github/resources/curl-retry/**'
+      - '.github/resources/buildkitd.toml'
+      - '.github/resources/runtime-base-images.txt'
+      - '.github/resources/scripts/*.py'
+      # The observability shell scripts are covered by Python-driven tests.
+      - '.github/resources/scripts/*.sh'
+      - '.github/resources/scripts/kfp-readiness/**'
+      - '.github/actions/junit-summary/**'
+      - '.github/workflows/ci-checks.yml'
+      - '.github/workflows/create-manifest.yml'
+      - '.github/actions/upload-artifact-with-retry/**'
+      - '.github/actions/test-and-report/**'
+      - '.github/workflows/api-server-tests.yml'
+      - '.github/workflows/artifact-storage-acceptance.yml'
+      - '.github/workflows/build-and-push.yml'
+      - '.github/workflows/create-manifest.yml'
+      - '.github/workflows/e2e-test.yml'
+      - '.github/workflows/e2e-test-frontend.yml'
+      - '.github/workflows/image-builds.yml'
+      - '.github/workflows/integration-tests-v1.yml'
+      - '.github/workflows/kfp-kubernetes-native-migration-tests.yaml'
+      - '.github/workflows/kfp-webhooks.yml'
+      - '.github/workflows/legacy-v2-api-integration-tests.yml'
+      - '.github/workflows/image-builds-release.yml'
+      - '.github/workflows/validate-generated-files.yml'
+      - '.github/workflows/osv-scanner.yml'
+      - '.github/workflows/cache-rolling-upgrade.yml'
+      - '.github/workflows/build-tools-images.yml'
+      - '.github/workflows/runtime-base-images.yml'
+      - '.github/workflows/ci-scripts-tests.yml'
+      - '.github/workflows/third-party-image-upgrades.yml'
+      - '.github/workflows/pre-commit.yml'
+      - '.github/workflows/upgrade-test.yml'
+      - '.github/workflows/tensorboard-acceptance.yml'
+      - '.github/workflows/upgrade-readiness.yml'
+      - '.github/workflows/gh-workflow-approve.yml'
+      - 'manifests/kustomize/third-party/argo/base/workflow-controller-configmap-patch.yaml'
+      - 'manifests/kustomize/third-party/argo/base/workflow-controller-deployment-patch.yaml'
+      - 'manifests/kustomize/third-party/argo/base/kustomization.yaml'
+      - 'manifests/kustomize/third-party/argo/installs/**'
+      - 'manifests/kustomize/third-party/mysql/base/mysql-deployment.yaml'
+      - 'backend/Dockerfile'
+      - 'backend/src/cache/deployer/Dockerfile'
+      - 'backend/src/common/types.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'test/install-argo-cli.sh'
+      - 'third_party/argo/COMPATIBILITY_VERSION'
+      - 'third_party/argo/Makefile'
+      - 'third_party/argo/UPGRADE.md'
+      - 'third_party/argo/VERSION'
+      - 'test_data/sdk_compiled_pipelines/valid/critical/modelcar/Dockerfile'
+      - 'backend/test/v2/resources/env-var.yaml'
+      - 'backend/test/v2/resources/hello-world-with-returning-component.yaml'
+      - 'test_data/sdk_compiled_pipelines/valid/env-var.yaml'
+      - 'test_data/sdk_compiled_pipelines/valid/env_var.py'
+      - 'test_data/compiled-workflows/env-var.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  queue-dispatch-guard:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/queue-dispatch-guard.yml
+    with:
+      queue_head_sha: ${{ inputs.queue_head_sha }}
+      queue_base_ref: ${{ inputs.queue_base_ref }}
+      queue_base_sha: ${{ inputs.queue_base_sha }}
+
+  python-script-tests:
+    name: Run .github scripts unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Node for HTTP accounting regressions
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: frontend/.nvmrc
+      - uses: ./.github/actions/setup-go
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install script test dependencies
+        run: python3 -m pip install PyYAML==6.0.3 packaging==25.0
+      - name: Run Python script unit tests
+        working-directory: .github/resources/scripts
+        run: python3 -m unittest discover -v -p '*_test.py'
+      - name: Run JUnit summary action unit tests
+        working-directory: .github/actions/junit-summary
+        run: python3 -m unittest discover -v -p '*_test.py'
+
+      - name: Run reporting-only proxy security tests
+        run: python3 -m unittest discover -s proxy/security -p '*_test.py'

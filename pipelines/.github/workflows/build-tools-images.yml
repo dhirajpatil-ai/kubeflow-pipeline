@@ -1,0 +1,119 @@
+name: Build tools images
+
+on:
+  push:
+    branches:
+      - master
+      - 'release-*'
+  pull_request:
+    branches:
+      - master
+      - 'release-*'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_REGISTRY: ghcr.io
+  IMAGE_ORG: ${{ github.repository_owner }}
+  IMAGE_TAG: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}
+
+concurrency:
+  group: build-tools-images-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-tools-check:
+    name: Build tools images
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read frontend Node version
+        id: frontend_node
+        run: echo "version=$(tr -d '\r\n' < frontend/.nvmrc | sed 's/^v//')" >> "$GITHUB_OUTPUT"
+
+      - name: Configure Docker Hub mirror
+        shell: bash
+        run: bash ./.github/resources/scripts/configure-docker-hub-mirror.sh
+
+      - name: Build api-generator
+        shell: bash
+        run: |
+          source ./.github/resources/scripts/helper-functions.sh
+          IMAGE="${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_ORG }}/kfp-api-generator:${{ env.IMAGE_TAG }}"
+          retry 3 20 env DOCKER_BUILDKIT=1 docker build --file backend/api/Dockerfile --tag "$IMAGE" .
+
+      - name: Build release tools
+        shell: bash
+        run: |
+          source ./.github/resources/scripts/helper-functions.sh
+          IMAGE="${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_ORG }}/kfp-release:${{ env.IMAGE_TAG }}"
+          retry 3 20 env DOCKER_BUILDKIT=1 docker build \
+            --file release/Dockerfile.release \
+            --build-arg "BASE_IMAGE=${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_ORG }}/kfp-api-generator:${{ env.IMAGE_TAG }}" \
+            --build-arg "NODE_VERSION=${{ steps.frontend_node.outputs.version }}" \
+            --tag "$IMAGE" \
+            .
+
+  build-tools:
+    name: Publish tools images
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read frontend Node version
+        id: frontend_node
+        run: echo "version=$(tr -d '\r\n' < frontend/.nvmrc | sed 's/^v//')" >> "$GITHUB_OUTPUT"
+
+      - name: Configure Docker Hub mirror
+        shell: bash
+        run: bash ./.github/resources/scripts/configure-docker-hub-mirror.sh
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ${{ env.IMAGE_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push api-generator
+        id: build_api
+        shell: bash
+        env:
+          SHOULD_PUSH: ${{ github.event_name != 'pull_request' }}
+        run: |
+          source ./.github/resources/scripts/helper-functions.sh
+          IMAGE="${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_ORG }}/kfp-api-generator:${{ env.IMAGE_TAG }}"
+          retry 3 20 env DOCKER_BUILDKIT=1 docker build --file backend/api/Dockerfile --tag "$IMAGE" .
+          if [ "$SHOULD_PUSH" = "true" ]; then
+            retry 3 20 docker push "$IMAGE"
+          fi
+
+      - name: Build and push release tools
+        shell: bash
+        env:
+          SHOULD_PUSH: ${{ github.event_name != 'pull_request' }}
+        run: |
+          source ./.github/resources/scripts/helper-functions.sh
+          IMAGE="${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_ORG }}/kfp-release:${{ env.IMAGE_TAG }}"
+          retry 3 20 env DOCKER_BUILDKIT=1 docker build \
+            --file release/Dockerfile.release \
+            --build-arg "BASE_IMAGE=${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_ORG }}/kfp-api-generator:${{ env.IMAGE_TAG }}" \
+            --build-arg "NODE_VERSION=${{ steps.frontend_node.outputs.version }}" \
+            --tag "$IMAGE" \
+            .
+          if [ "$SHOULD_PUSH" = "true" ]; then
+            retry 3 20 docker push "$IMAGE"
+          fi

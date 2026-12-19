@@ -1,0 +1,114 @@
+name: Documentation
+
+# CI validation only — publishing is handled by Read the Docs
+# (.readthedocs.yml), not by this workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      queue_head_sha:
+        description: Exact queue candidate SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_ref:
+        description: Queue target branch, release-2.18 (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_sha:
+        description: Current target branch SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+  merge_group:
+    types: [checks_requested]
+    branches: [release-2.18]
+  pull_request:
+    paths:
+      - "docs/**"
+      - "sdk/python/**"
+      - "api/v2alpha1/**"
+      - "backend/api/v2beta1/python_http_client/**"
+      - ".github/actions/protobuf/**"
+      - ".readthedocs.yml"
+      - ".github/workflows/docs.yml"
+  push:
+    branches: [master]
+    paths:
+      - "docs/**"
+      - "sdk/python/**"
+      - "api/v2alpha1/**"
+      - "backend/api/v2beta1/python_http_client/**"
+      - ".github/actions/protobuf/**"
+      - ".readthedocs.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  queue-dispatch-guard:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/queue-dispatch-guard.yml
+    with:
+      queue_head_sha: ${{ inputs.queue_head_sha }}
+      queue_base_ref: ${{ inputs.queue_base_ref }}
+      queue_base_sha: ${{ inputs.queue_base_sha }}
+
+  build:
+    runs-on: ubuntu-latest
+    name: Build Documentation
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-python-pip-cache
+        with:
+          python-version: "3.13"
+          cache-scope: docs
+          cache-dependency-hash: ${{ hashFiles('docs/requirements.txt') }}
+
+      - name: Install protobuf dependencies & kfp-pipeline-spec
+        id: install-protobuf-deps
+        uses: ./.github/actions/protobuf
+
+      - name: Install documentation dependencies
+        run: pip install ./sdk/python ./backend/api/v2beta1/python_http_client -r docs/requirements.txt
+
+      - name: Build documentation (warnings treated as errors)
+        run: python -m sphinx -W --keep-going -b html docs docs/_build/html
+
+      - name: Upload documentation artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: documentation
+          path: docs/_build/html
+          retention-days: 7
+
+  linkcheck:
+    runs-on: ubuntu-latest
+    name: Check Links
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-python-pip-cache
+        with:
+          python-version: "3.13"
+          cache-scope: docs
+          cache-dependency-hash: ${{ hashFiles('docs/requirements.txt') }}
+
+      - name: Install protobuf dependencies & kfp-pipeline-spec
+        id: install-protobuf-deps
+        uses: ./.github/actions/protobuf
+
+      - name: Install documentation dependencies
+        run: pip install ./sdk/python ./backend/api/v2beta1/python_http_client -r docs/requirements.txt
+
+      - name: Check links
+        run: python -m sphinx -b linkcheck docs docs/_build/linkcheck || true

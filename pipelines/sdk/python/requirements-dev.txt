@@ -1,0 +1,22 @@
+absl-py==1.4.0
+docformatter==1.4
+docker==7.1.0
+isort==5.10.1
+mypy==0.941
+nbformat==5.10.4
+pip-tools==6.0.0
+pre-commit==2.19.0
+# Allow LibCST wheels on Python 3.13 without a Rust source build.
+pycln==2.6.0
+pydantic>=2.4.0
+pylint==4.0.9; python_version >= "3.10"
+# pytest 9.0.3 contains the tmpdir handling fix.
+pytest==8.4.2; python_version < "3.10"
+pytest==9.2.0; python_version >= "3.10"
+pytest-cov==7.1.0
+pytest-xdist==3.8.0
+types-protobuf==3.19.15
+types-PyYAML==6.0.5
+types-requests==2.27.14
+types-tabulate==0.8.6
+yapf==0.43.0

@@ -1,0 +1,114 @@
+name: KFP Webhook Integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      queue_head_sha:
+        description: Exact queue candidate SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_ref:
+        description: Queue target branch, release-2.18 (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_sha:
+        description: Current target branch SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+  merge_group:
+    types: [checks_requested]
+    branches: [release-2.18]
+  push:
+    branches:
+      - master
+  pull_request:
+    paths:
+      - '.github/actions/create-cluster/**'
+      - '.github/actions/deploy/**'
+      - '.github/resources/**'
+      - '.github/workflows/kfp-webhooks.yml'
+      - '.github/workflows/image-builds.yml'
+      - 'backend/**'
+      - '!**/*.md'
+      - '!**/OWNERS'
+
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  queue-dispatch-guard:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/queue-dispatch-guard.yml
+    with:
+      queue_head_sha: ${{ inputs.queue_head_sha }}
+      queue_base_ref: ${{ inputs.queue_base_ref }}
+      queue_base_sha: ${{ inputs.queue_base_sha }}
+
+  build:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/image-builds.yml
+
+  webhook-tests:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      matrix:
+        k8s_version: [ "v1.33.12", "v1.36.1" ]
+    name: KFP Webhooks - K8s ${{ matrix.k8s_version }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Create KFP cluster
+        id: create-kfp-cluster
+        uses: ./.github/actions/create-cluster
+        with:
+          k8s_version: ${{ matrix.k8s_version }}
+        continue-on-error: true
+
+      - name: Deploy
+        id: deploy
+        uses: ./.github/actions/deploy
+        if: ${{ steps.create-kfp-cluster.outcome == 'success' }}
+        with:
+          image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_path: images_${{ github.run_id }}
+          image_tag: latest
+          image_registry: kind-registry:5000
+          pipeline_store: kubernetes
+
+      - name: Run Webhook Integration Tests
+        id: tests
+        if: ${{ steps.deploy.outcome == 'success' }}
+        run: |
+          make -C backend/test/integration test-webhook
+        continue-on-error: true
+
+      - name: Collect failed logs
+        if: ${{ steps.create-kfp-cluster.outcome != 'success' || steps.deploy.outcome != 'success' || steps.tests.outcome != 'success' }}
+        run: |
+          ./.github/resources/scripts/collect-logs.sh --ns kubeflow --output /tmp/tmp_pod_log.txt
+          exit 1
+
+      - name: Collect test results
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: kfp-samples-tests-artifacts-k8s-${{ matrix.k8s_version }}
+          path: /tmp/tmp*/*

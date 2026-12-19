@@ -1,0 +1,163 @@
+name: KFP Python Client Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      queue_head_sha:
+        description: Exact queue candidate SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_ref:
+        description: Queue target branch, release-2.18 (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+      queue_base_sha:
+        description: Current target branch SHA (internal queue dispatch)
+        required: false
+        type: string
+        default: ''
+  merge_group:
+    types: [checks_requested]
+    branches: [release-2.18]
+  push:
+    branches: [master]
+
+  pull_request:
+    paths:
+      - '.github/workflows/kfp-sdk-client-tests.yml'
+      - '.github/actions/setup-python-pip-cache/**'
+      - '.github/workflows/image-builds.yml'
+      - '.github/actions/create-cluster/**'
+      - '.github/actions/deploy/**'
+      - '.github/resources/**'
+      - 'sdk/python/**'
+      - 'api/v2alpha1/**'
+      - 'backend/**'
+      - '!**/*.md'
+      - '!**/OWNERS'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_BUILD_PKG_VERSION: "1.3.0"
+
+jobs:
+  queue-dispatch-guard:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/queue-dispatch-guard.yml
+    with:
+      queue_head_sha: ${{ inputs.queue_head_sha }}
+      queue_base_ref: ${{ inputs.queue_base_ref }}
+      queue_base_sha: ${{ inputs.queue_base_sha }}
+
+  build:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/image-builds.yml
+
+  sdk-client-tests:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      matrix:
+        k8s_version: [ "v1.33.12", "v1.36.1" ]
+    name: KFP SDK Client Tests - K8s ${{ matrix.k8s_version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # This must occur after "Free up space" step
+      # otherwise python version will be overridden
+      - name: Set up Python
+        uses: ./.github/actions/setup-python-pip-cache
+        with:
+          python-version: '3.11'
+          cache-scope: kfp-sdk-client-tests
+          cache-dependency-hash: ${{ hashFiles('sdk/python/requirements*.txt') }}
+
+      - name: Create KFP cluster
+        id: create-kfp-cluster
+        uses: ./.github/actions/create-cluster
+        with:
+          k8s_version: ${{ matrix.k8s_version }}
+        continue-on-error: true
+
+      - name: Deploy
+        id: deploy
+        uses: ./.github/actions/deploy
+        if: ${{ steps.create-kfp-cluster.outcome == 'success' }}
+        with:
+          image_artifacts_ready: ${{ needs.build.outputs.IMAGE_ARTIFACTS_READY }}
+          image_path: images_${{ github.run_id }}
+          image_tag: latest
+          image_registry: kind-registry:5000
+
+      - name: Forward API port
+        id: forward-api-port
+        if: ${{ steps.deploy.outcome == 'success' }}
+        run: ./.github/resources/scripts/forward-port.sh "kubeflow" "ml-pipeline" 8888 8888
+        continue-on-error: true
+
+      - name: Install protobuf dependencies & kfp-pipeline-spec
+        if: ${{ steps.forward-api-port.outcome == 'success' }}
+        id: install-protobuf-deps
+        uses: ./.github/actions/protobuf
+
+      - name: Install build tool
+        shell: bash
+        run: |
+          pip install --upgrade pip
+          pip install build==${{ env.PYTHON_BUILD_PKG_VERSION }}
+
+      - name: Build & install kfp-server-api dist
+        id: install-kfp-server-api
+        shell: bash
+        working-directory: backend/api/v2beta1/python_http_client
+        run: |
+          rm -rf dist/
+          python -m build .
+          pip install dist/*.whl
+
+      - name: Install Test dependencies
+        run: |
+          pip install -r sdk/python/requirements.txt
+          pip install -r sdk/python/requirements-dev.txt
+          pip install pytest
+          pip install pytest-cov
+
+      - name: Run tests
+        id: tests
+        if: ${{ steps.forward-api-port.outcome == 'success' }}
+        env:
+          apiUrl: "http://localhost:8888"
+          namespace: "kubeflow"
+          SETUP_ENV: false
+        run: |
+          ./test/presubmit-tests-sdk-client.sh
+        continue-on-error: true
+
+      - name: Collect failed logs
+        if: ${{ steps.deploy.outcome != 'success' || steps.forward-api-port.outcome != 'success' || steps.tests.outcome != 'success'}}
+        run: |
+          ./.github/resources/scripts/collect-logs.sh --ns kubeflow --output /tmp/tmp_pod_log.txt
+          exit 1
+
+      - name: Collect test results
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: periodic-functional-artifacts-k8s-${{ matrix.k8s_version }}
+          path: /tmp/tmp*/*
