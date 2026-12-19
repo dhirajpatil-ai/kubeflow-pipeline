@@ -36,7 +36,7 @@ Deploying the upstream `env/dev` manifests directly on Minikube causes pod start
 ### 1. Start Minikube
 
 ```bash
-minikube start --memory=6144 --cpus=4
+minikube start --driver=docker --memory=5800 --cpus=4 -n kubeflow-pipeline
 ```
 
 ### 2. Deploy Kubeflow Pipelines
@@ -70,6 +70,6 @@ To wipe the cluster and redeploy cleanly from scratch:
 
 ```bash
 minikube delete
-minikube start --memory=6144 --cpus=4
+minikube start --driver=docker --memory=6144 --cpus=4 -n kubeflow-pipeline
 ./deploy-local.sh
 ```
