@@ -52,7 +52,7 @@ chmod +x deploy-local.sh
 kubectl get pods -n kubeflow -w
 ```
 
-Wait until all pods in the `kubeflow` namespace show `1/1 Running` (initial image pulls for MySQL and SeaweedFS may take a few minutes on a fresh cluster).
+Wait until all pods in the `kubeflow` namespace show `1/1 Running` (initial image pulls for MySQL and SeaweedFS may take a few minutes on a fresh cluster). Approximately 20 to 30 minutes required to ready all pods
 
 ### 4. Access the Kubeflow Pipelines Dashboard
 
